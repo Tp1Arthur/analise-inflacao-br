@@ -1,0 +1,145 @@
+---
+title: "Análise da Inflação Brasileira (IPCA) - 2020-2026"
+author: "Arthur Ricardo"
+date: today
+format: 
+  html:
+    toc: true
+    code-fold: true
+    theme: flatly
+---
+
+## Introdução
+
+O IPCA (Índice de Preços ao Consumidor Amplo) é o indicador oficial de inflação no Brasil, usado pelo Banco Central para definir metas de política monetária. Esta análise busca responder: **quais grupos de consumo mais pressionaram a inflação brasileira entre janeiro de 2020 e junho de 2026?**
+
+## Metodologia
+
+Os dados foram obtidos via API do SIDRA/IBGE (tabela 7060), que traz a variação mensal e o peso de cada grupo de produtos e serviços no índice. A partir disso, foi calculada a **contribuição** de cada grupo para a inflação acumulada, multiplicando sua variação mensal pelo peso relativo (`contribuição = variação × peso / 100`) e somando ao longo do período.
+
+```{r}
+#| label: setup
+#| message: false
+#| warning: false
+
+library(tidyverse)
+library(sidrar)
+library(lubridate)
+library(scales)
+```
+
+```{r}
+#| label: dados
+#| message: false
+#| warning: false
+
+# Coleta
+ipca_grupos <- get_sidra(x = 7060, variable = 63, period = "all", geo = "Brazil")
+ipca_pesos_raw <- get_sidra(x = 7060, variable = 66, period = "all", geo = "Brazil")
+
+# Filtra grupos principais (variação)
+ipca_gerais <- ipca_grupos %>%
+  as_tibble() %>%
+  filter(str_detect(`Geral, grupo, subgrupo, item e subitem`, "^(Índice geral|\\d\\.)"))
+
+# Limpeza (variação)
+ipca_limpo <- ipca_gerais %>%
+  select(
+    mes_cod = `Mês (Código)`,
+    categoria = `Geral, grupo, subgrupo, item e subitem`,
+    variacao = Valor
+  ) %>%
+  mutate(
+    data = ym(mes_cod),
+    categoria = str_remove(categoria, "^\\d\\.")
+  ) %>%
+  select(data, categoria, variacao)
+
+ipca_geral <- ipca_limpo %>% filter(categoria == "Índice geral")
+ipca_sem_geral <- ipca_limpo %>% filter(categoria != "Índice geral")
+
+# Pesos
+ipca_pesos <- ipca_pesos_raw %>%
+  as_tibble() %>%
+  filter(str_detect(`Geral, grupo, subgrupo, item e subitem`, "^\\d\\.")) %>%
+  select(
+    mes_cod = `Mês (Código)`,
+    categoria = `Geral, grupo, subgrupo, item e subitem`,
+    peso = Valor
+  ) %>%
+  mutate(
+    data = ym(mes_cod),
+    categoria = str_remove(categoria, "^\\d\\.")
+  ) %>%
+  select(data, categoria, peso)
+
+# Contribuição
+ipca_contribuicao <- ipca_sem_geral %>%
+  inner_join(ipca_pesos, by = c("data", "categoria")) %>%
+  mutate(contribuicao = variacao * (peso / 100))
+
+ranking_contribuicao <- ipca_contribuicao %>%
+  group_by(categoria) %>%
+  summarise(
+    contribuicao_total = sum(contribuicao),
+    variacao_media = mean(variacao)
+  ) %>%
+  arrange(desc(contribuicao_total))
+```
+
+## Evolução do IPCA geral
+
+O gráfico abaixo mostra a variação mensal do índice geral ao longo do período analisado.
+
+```{r}
+#| label: fig-ipca-geral
+#| fig-cap: "IPCA - Variação mensal (2020-2026)"
+
+ggplot(ipca_geral, aes(x = data, y = variacao)) +
+  geom_line(color = "steelblue") +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray50") +
+  scale_y_continuous(labels = label_percent(scale = 1)) +
+  scale_x_date(date_breaks = "1 year", date_labels = "%Y") +
+  labs(x = NULL, y = "Variação (%)") +
+  theme_minimal()
+```
+
+## IPCA por grupo
+
+Para comparar os 9 grupos individualmente, cada um foi plotado separadamente, evitando a sobreposição de várias linhas em um mesmo gráfico.
+
+```{r}
+#| label: fig-ipca-grupos
+#| fig-cap: "IPCA por grupo - Variação mensal"
+
+ggplot(ipca_sem_geral, aes(x = data, y = variacao)) +
+  geom_line(color = "steelblue", linewidth = 0.5) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray70") +
+  facet_wrap(~ categoria, ncol = 3) +
+  scale_y_continuous(labels = label_percent(scale = 1)) +
+  scale_x_date(date_breaks = "2 years", date_labels = "%Y") +
+  labs(x = NULL, y = "Variação (%)") +
+  theme_minimal() +
+  theme(
+    strip.text = element_text(face = "bold", size = 8),
+    axis.text.x = element_text(size = 7)
+  )
+```
+
+## Qual grupo mais contribuiu para a inflação?
+
+Embora Transportes apresente as oscilações mais visíveis, Alimentação e bebidas foi o grupo que mais contribuiu para a inflação acumulada no período, por ter maior peso no índice e variação média mais consistente.
+
+```{r}
+#| label: fig-ranking
+#| fig-cap: "Contribuição acumulada por grupo do IPCA"
+
+ggplot(ranking_contribuicao, aes(x = contribuicao_total, y = reorder(categoria, contribuicao_total))) +
+  geom_col(fill = "steelblue") +
+  labs(x = "Contribuição acumulada (pontos)", y = NULL) +
+  theme_minimal()
+```
+
+## Conclusão
+
+Entre 2020 e 2026, Alimentação e bebidas foi o principal motor da inflação brasileira, seguido por Transportes e Habitação. Isso reforça que o peso de um grupo no orçamento das famílias é tão importante quanto sua volatilidade para entender o impacto real da inflação no bolso do consumidor.
